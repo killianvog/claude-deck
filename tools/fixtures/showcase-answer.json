@@ -1,0 +1,3 @@
+{"_open":"aa11","s":[{"id":"aa11","n":"weather-app/onboarding","st":"need","d":"Allow Bash?"},{"id":"bb22","n":"lamp-firmware/main","st":"work","d":"Edit"},{"id":"cc33","n":"portfolio/redesign","st":"work","d":"WebSearch"},{"id":"dd44","n":"api/fix-auth","st":"done","d":"done - your turn"},{"id":"ee55","n":"blog/new-post","st":"work","d":"Write"},{"id":"ff66","n":"claude-deck/main","st":"idle","d":"ready"}],
+"det":{"id":"aa11","a":"Bash: npm test","p":"add the onboarding screens","el":214,"td":"52K","tw":"610K","ad":"390K","aw":"4.8M",
+ "ask":{"q":21,"k":"perm","h":"ALLOW BASH?","b":"npm test -- --watch=false","o":["ALLOW","DENY"]}}}

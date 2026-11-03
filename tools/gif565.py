@@ -3,7 +3,9 @@ Used by `tools/deck gif`. Each frame stores only the box that changed since the 
 so a screen where just the robots move stays small.
 
   gif565.py out.gif delay_ms frame0.raw frame1.raw ...   (480x480 little-endian RGB565)
+GIF_SCALE=2 doubles every pixel (crisp pixel art for social posts).
 """
+import os
 import struct
 import sys
 
@@ -68,6 +70,7 @@ def lzw(indices, min_size):
 
 def main():
     out, delay, paths = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+    k = int(os.environ.get("GIF_SCALE", "1"))
     frames = [load(p) for p in paths]
     colours = sorted({v for f in frames for v in f})
     if len(colours) > 256:
@@ -76,7 +79,7 @@ def main():
     depth = max(1, (len(colours) - 1).bit_length())
     palette = b"".join(bytes(rgb(c)) for c in colours) + b"\x00\x00\x00" * ((1 << depth) - len(colours))
 
-    gif = bytearray(b"GIF89a" + struct.pack("<HHBBB", W, H, 0x80 | 0x70 | (depth - 1), 0, 0) + palette)
+    gif = bytearray(b"GIF89a" + struct.pack("<HHBBB", W * k, H * k, 0x80 | 0x70 | (depth - 1), 0, 0) + palette)
     gif += b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"  # loop forever
     prev = None
     for f in frames:
@@ -90,10 +93,13 @@ def main():
             xs = [i % W for i in diff]
             x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
         w, h = x1 - x0 + 1, y1 - y0 + 1
-        px = [index[f[y * W + x]] for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+        px = []
+        for y in range(y0, y1 + 1):
+            row = [index[f[y * W + x]] for x in range(x0, x1 + 1) for _ in range(k)]
+            px += row * k
         # graphic control: keep the previous frame underneath, delay in 1/100 s
         gif += b"\x21\xf9\x04\x04" + struct.pack("<H", max(2, delay // 10)) + b"\x00\x00"
-        gif += b"\x2c" + struct.pack("<HHHHB", x0, y0, w, h, 0)
+        gif += b"\x2c" + struct.pack("<HHHHB", x0 * k, y0 * k, w * k, h * k, 0)
         min_size = max(2, depth)
         gif += bytes((min_size,)) + lzw(px, min_size)
         prev = f
