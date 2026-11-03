@@ -1,0 +1,5 @@
+{"_open":"aa11","s":[
+ {"id":"aa11","n":"agents-deck/quick-replies","st":"need","d":"Allow Bash?"}
+],
+"det":{"id":"aa11","a":"Bash: rm -rf build && pio run","p":"rebuild the firmware and flash it","el":95,"td":"40K","tw":"1.2M","ad":"408K","aw":"7.2M",
+ "ask":{"q":7,"k":"perm","h":"ALLOW BASH?","b":"cd firmware && rm -rf .pio/build && ~/.platformio/penv/bin/pio run -e deck 2>&1 | tail -40","o":["ALLOW","DENY"]}}}

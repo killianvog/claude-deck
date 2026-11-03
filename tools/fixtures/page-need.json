@@ -1,0 +1,4 @@
+{"_open":"aa11","s":[
+ {"id":"aa11","n":"a-very-long-worktree-name/with-a-long-branch-name-too","st":"need","d":"Claude needs your permission to use Bash"}
+],
+"det":{"id":"aa11","a":"Claude needs your permission to use Bash","p":"fix it","el":3725,"td":"0","tw":"12K","ad":"408K","aw":"7.2M"}}

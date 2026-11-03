@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(tools/deck:*)",
+      "Bash(./tools/deck:*)",
+      "Bash(pio run:*)",
+      "Bash(pio pkg:*)",
+      "Bash(~/.platformio/penv/bin/pio:*)",
+      "Bash(curl -s http://127.0.0.1:7777/:*)"
+    ]
+  }
+}

@@ -1,0 +1,5 @@
+{"_open":"aa11","s":[
+ {"id":"aa11","n":"agents-deck/quick-replies","st":"need","d":"Layout"}
+],
+"det":{"id":"aa11","a":"AskUserQuestion","p":"add quick replies to the agent page","el":95,"td":"40K","tw":"1.2M","ad":"408K","aw":"7.2M",
+ "ask":{"q":8,"k":"ask","h":"LAYOUT","b":"Where should the answer buttons go on the agent page?","o":["Over the stats","Replace the prompt","Bottom bar","A new page with a very long label"]}}}

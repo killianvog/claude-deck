@@ -1,0 +1,5 @@
+{"_open":"ee55","s":[
+ {"id":"ee55","n":"agents-deck/quick-replies","st":"done","d":"done - your turn"}
+],
+"det":{"id":"ee55","a":"finished","p":"add quick replies to the agent page","el":95,"td":"40K","tw":"1.2M","ad":"408K","aw":"7.2M",
+ "ask":{"q":13,"k":"reply","h":"CLAUDE SAID","b":"","o":[],"hint":"SUGGESTING REPLIES..."}}}

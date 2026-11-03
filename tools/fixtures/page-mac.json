@@ -1,0 +1,5 @@
+{"_open":"aa11","s":[
+ {"id":"aa11","n":"agents-deck/quick-replies","st":"need","d":"Features"}
+],
+"det":{"id":"aa11","a":"AskUserQuestion","p":"add quick replies","el":95,"td":"40K","tw":"1.2M","ad":"408K","aw":"7.2M",
+ "ask":{"q":9,"k":"mac","h":"FEATURES","b":"Which features do you want to enable? Pick as many as you like."}}}

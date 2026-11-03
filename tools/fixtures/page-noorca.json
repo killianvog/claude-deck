@@ -1,0 +1,5 @@
+{"_open":"bb22","s":[
+ {"id":"bb22","n":"my-app/main","st":"need","d":"ALLOW BASH?"}
+],
+"det":{"id":"bb22","a":"Bash: rm -rf build","p":"clean the build folder","el":12,"td":"8K","tw":"90K","ad":"120K","aw":"2.1M","ro":1,
+ "ask":{"q":4,"k":"mac","h":"ALLOW BASH?","b":"rm -rf build"}}}

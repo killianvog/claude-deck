@@ -1,0 +1,5 @@
+{"_open":"ee55","s":[
+ {"id":"ee55","n":"agents-deck/quick-replies","st":"done","d":"done - your turn"}
+],
+"det":{"id":"ee55","a":"finished","p":"add quick replies to the agent page","el":95,"td":"40K","tw":"1.2M","ad":"408K","aw":"7.2M",
+ "ask":{"q":14,"k":"reply","h":"NOT SENT","warn":1,"b":"Something is typed on the Mac. Clear it or reply there.","o":["Commit and open the PR","Flash the board first","Show me the diff"]}}}

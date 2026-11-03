@@ -1,0 +1,5 @@
+{"_open":"ee55","s":[
+ {"id":"ee55","n":"agents-deck/quick-replies","st":"done","d":"done - your turn"}
+],
+"det":{"id":"ee55","a":"finished","p":"add quick replies to the agent page","el":95,"td":"40K","tw":"1.2M","ad":"408K","aw":"7.2M",
+ "ask":{"q":12,"k":"reply","h":"CLAUDE SAID","b":"Reply buttons are in and all 14 tests pass. Commit and open a PR, or flash the board first?","o":["Commit and open the PR","Flash the board first","Show me the diff"]}}}

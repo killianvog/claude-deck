@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""hw: non-interactive PlatformIO hardware loop for agents. `tools/hw help`"""
+import fcntl, glob, json, os, re, shutil, subprocess, sys, time, urllib.request
+
+try:
+    import serial
+except ImportError:  # PlatformIO's own python ships pyserial
+    alt = os.path.expanduser("~/.platformio/penv/bin/python")
+    if os.path.exists(alt) and os.path.realpath(sys.executable) != os.path.realpath(alt):
+        os.execv(alt, [alt] + sys.argv)
+    sys.exit("hw: pyserial missing (install PlatformIO or `pip3 install pyserial`)")
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+FW = os.environ.get("HW_PROJECT", next((d for d in (ROOT, os.path.join(ROOT, "firmware"))
+                                         if os.path.exists(os.path.join(d, "platformio.ini"))), ROOT))
+GLOBS = ["/dev/cu.usbmodem*", "/dev/cu.usbserial*", "/dev/cu.wchusbserial*", "/dev/ttyACM*", "/dev/ttyUSB*"]
+# agents deck: bridge/deckd.py holds the port, so default to it (unreachable bridge = no-op)
+BRIDGE = os.environ.get("HW_BRIDGE", "http://127.0.0.1:7777")
+
+
+def pio():
+    p = shutil.which("pio") or os.path.expanduser("~/.platformio/penv/bin/pio")
+    if not os.path.exists(p) and not shutil.which("pio"):
+        sys.exit("hw: PlatformIO not found")
+    return p
+
+
+def ports():
+    if os.environ.get("HW_PORT"):
+        return [os.environ["HW_PORT"]]
+    return [p for g in GLOBS for p in sorted(glob.glob(g))]
+
+
+def port():
+    ps = ports()
+    if not ps:
+        sys.exit("hw: no board on USB. Is it plugged in with a data cable?")
+    if len(ps) > 1:
+        print(f"hw: several ports {ps}, using {ps[0]} (set HW_PORT to choose)", file=sys.stderr)
+    return ps[0]
+
+
+class HwLock:
+    """One board, many agents/worktrees: serialize anything that touches the port."""
+    def __init__(self, p):
+        os.makedirs("/tmp/hw-locks", exist_ok=True)
+        self.f = open(f"/tmp/hw-locks/{os.path.basename(p)}.lock", "a+")
+
+    def __enter__(self):
+        t0 = time.time()
+        while True:
+            try:
+                fcntl.flock(self.f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.time() - t0 > 300:
+                    sys.exit("hw: board busy for 5 min, giving up")
+                if int(time.time() - t0) % 30 == 0:
+                    self.f.seek(0)
+                    print(f"hw: board busy ({self.f.read().strip() or '?'}), waiting...", file=sys.stderr)
+                time.sleep(1)
+        self.f.seek(0); self.f.truncate(); self.f.write(f"{ROOT} pid {os.getpid()}"); self.f.flush()
+        bridge("release")
+        return self
+
+    def __exit__(self, *a):
+        bridge("resume")
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+
+
+def bridge(action):
+    if BRIDGE:
+        try:
+            urllib.request.urlopen(urllib.request.Request(f"{BRIDGE}/{action}", method="POST"), timeout=3)
+            time.sleep(0.5 if action == "release" else 0)
+        except Exception:
+            pass
+
+
+def run(args, **kw):
+    r = subprocess.run(args, cwd=FW, **kw)
+    if r.returncode:
+        sys.exit(r.returncode)
+    return r
+
+
+def capture(p, secs, reset=False, until=None):
+    s = serial.Serial()
+    s.port, s.baudrate, s.timeout = p, 115200, 0.1
+    s.dtr = s.rts = False                     # opening must not reset the chip...
+    for _ in range(30):                        # native USB re-enumerates after flash/reset
+        try:
+            s.open(); break
+        except serial.SerialException:
+            time.sleep(0.3)
+    else:
+        sys.exit(f"hw: cannot open {p}")
+    if reset:                                  # ...unless asked: EN pulse via RTS
+        s.rts = True; time.sleep(0.1); s.rts = False
+    end, buf = time.time() + secs, ""
+    while time.time() < end:
+        try:
+            d = s.read(4096)
+        except serial.SerialException:         # port vanished during reset: reopen
+            time.sleep(0.5); s.close()
+            try: s.open()
+            except serial.SerialException: pass
+            continue
+        if d:
+            t = d.decode(errors="replace"); sys.stdout.write(t); sys.stdout.flush(); buf += t
+            if until and re.search(until, buf):
+                break
+    s.close()
+    return buf
+
+
+def decode(text, env):
+    elf = os.path.join(FW, ".pio", "build", env, "firmware.elf")
+    tools = glob.glob(os.path.expanduser("~/.platformio/packages/toolchain-xtensa-esp32s3/bin/*addr2line")) \
+        or glob.glob(os.path.expanduser("~/.platformio/packages/toolchain-*/bin/*addr2line"))
+    addrs = re.findall(r"0x4[0-9a-fA-F]{7}", " ".join(l for l in text.splitlines() if "Backtrace" in l or "PC" in l))
+    if not addrs:
+        return print("hw: no backtrace addresses found")
+    if not (tools and os.path.exists(elf)):
+        return print(f"hw: need {elf} and an addr2line toolchain (build first)")
+    subprocess.run([tools[0], "-pfiaC", "-e", elf, *dict.fromkeys(addrs)])
+
+
+def env_arg(a):
+    if a and not a[0].startswith("-") and not a[0].replace(".", "").isdigit() and not os.path.exists(a[0]):
+        return a[0]
+    return os.environ.get("HW_ENV")
+
+
+def main(a):
+    cmd, a = (a[0] if a else "help"), a[1:]
+    e = env_arg(a); E = ["-e", e] if e else []
+    if cmd == "build":
+        run([pio(), "run", *E])
+    elif cmd == "size":
+        run([pio(), "run", *E, "-t", "size"])
+    elif cmd == "flash":
+        run([pio(), "run", *E])
+        p = port()
+        with HwLock(p):
+            run([pio(), "run", *E, "-t", "upload", "--upload-port", p])
+            print("\n--- boot log (8 s) ---")
+            capture(p, 8)
+    elif cmd == "log":
+        secs = float(next((x for x in a if x.replace(".", "").isdigit()), 10))
+        until = a[a.index("--until") + 1] if "--until" in a else None
+        p = port()
+        with HwLock(p):
+            out = capture(p, secs, reset="--reset" in a, until=until)
+        if "Backtrace" in out:
+            print("\n--- crash detected, decoding ---"); decode(out, e or default_env())
+    elif cmd == "decode":
+        decode(open(a[-1]).read() if a and os.path.exists(a[-1]) else sys.stdin.read(), e or default_env())
+    elif cmd == "test":
+        p = port()
+        with HwLock(p):
+            run([pio(), "test", *E, "--upload-port", p, "--test-port", p])
+    elif cmd == "ports":
+        print("\n".join(ports()) or "no boards found")
+    elif cmd == "erase":
+        if "--yes-i-asked-the-human" not in a:
+            sys.exit("hw: erase wipes all flash (NVS, filesystem). Ask the human first.")
+        p = port()
+        with HwLock(p):
+            run([pio(), "run", *E, "-t", "erase", "--upload-port", p])
+    else:
+        print(__doc__ + """
+  build [env]                 compile
+  size [env]                  flash/RAM usage
+  flash [env]                 build, upload, print 8 s of boot log
+  log [secs] [--reset] [--until REGEX]   capture serial without hanging; decodes crashes
+  decode [file]               addr2line a pasted Backtrace (stdin or file)
+  test [env]                  pio test on the board (use `pio test -e native` for host tests)
+  ports                       list boards
+env vars: HW_PORT, HW_ENV, HW_PROJECT, HW_BRIDGE (daemon with /release and /resume)""")
+
+
+def default_env():
+    m = re.search(r"default_envs\s*=\s*(\S+)", open(os.path.join(FW, "platformio.ini")).read())
+    if m:
+        return m.group(1).split(",")[0]
+    m = re.search(r"\[env:([^\]]+)\]", open(os.path.join(FW, "platformio.ini")).read())
+    return m.group(1) if m else "default"
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

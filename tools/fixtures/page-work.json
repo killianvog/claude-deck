@@ -1,0 +1,5 @@
+{"_open":"bb22","s":[
+ {"id":"aa11","n":"agents-deck/feat-snap","st":"need","d":"Claude needs your permission to use Bash"},
+ {"id":"bb22","n":"agents-deck/agent-page","st":"work","d":"Edit"}
+],
+"det":{"id":"bb22","a":"Edit ui.cpp","p":"Instead of directly opening orca when I click on an agent, I want it to open the agent's page on the screen with a bit of information","el":134,"td":"1.2M","tw":"8.4M","ad":"5.3M","aw":"41M"}}

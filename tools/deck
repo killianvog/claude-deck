@@ -1,0 +1,251 @@
+#!/usr/bin/env bash
+# deck — one entry point for humans and agents to build, flash and test the agents deck.
+# Works from any Orca worktree of this repo. Run `tools/deck help`.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+FW="$ROOT/firmware"
+RUN="${DECK_RUN_DIR:-/tmp/agents-deck}"
+API="http://127.0.0.1:${DECK_HTTP_PORT:-7777}"
+mkdir -p "$RUN"
+
+die() { echo "deck: $*" >&2; exit 1; }
+
+pio_bin() {
+  if command -v pio >/dev/null 2>&1; then echo pio
+  elif [ -x "$HOME/.platformio/penv/bin/pio" ]; then echo "$HOME/.platformio/penv/bin/pio"
+  else die "PlatformIO not found (install the VSCode extension or 'brew install platformio')"; fi
+}
+py_bin() {  # PlatformIO's own python already ships pyserial
+  if [ -x "$HOME/.platformio/penv/bin/python" ]; then echo "$HOME/.platformio/penv/bin/python"
+  else echo python3; fi
+}
+api_up() { curl -s -m 1 "$API/status" >/dev/null 2>&1; }
+need_api() { api_up || die "bridge not running: tools/deck bridge start"; }
+
+HW="$ROOT/tools/hw"
+export HW_BRIDGE="$API"                         # tools/hw pauses this bridge while it owns the port
+[ -n "${DECK_PORT:-}" ] && export HW_PORT="$DECK_PORT"
+
+# One board, many worktrees: run "$@" holding the same per-port lock as tools/hw
+# (/tmp/hw-locks/<port>.lock, flock), so a snap never lands in the middle of a flash.
+with_hw_lock() {
+  local port; port=$("$HW" ports | head -1)
+  [ -e "$port" ] || die "no board found on USB. Is it plugged in?"
+  "$(py_bin)" - "/tmp/hw-locks/$(basename "$port").lock" "$ROOT" "$@" <<'PY'
+import fcntl, os, subprocess, sys, time
+lock, who, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+os.makedirs(os.path.dirname(lock), exist_ok=True)
+f = open(lock, "a+"); t0 = time.time()
+while True:
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+    except BlockingIOError:
+        if time.time() - t0 > 300: sys.exit("deck: gave up waiting for the hardware lock after 5 min")
+        if int(time.time() - t0) % 30 == 0:
+            f.seek(0); print(f"deck: board busy ({f.read().strip() or '?'}), waiting...", file=sys.stderr)
+        time.sleep(1)
+f.seek(0); f.truncate(); f.write(f"{who} pid {os.getpid()}"); f.flush()
+sys.exit(subprocess.run(cmd).returncode)
+PY
+}
+
+# At login, launchd runs the bridge from the checkout that ran `bridge install` and restarts it
+# if it dies. DECK_BRIDGE_LOCAL=1 runs this worktree's copy instead (to test bridge/ changes).
+LABEL="local.claude-deck.bridge"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+GUI="gui/$(id -u)"
+use_launchd() { [ -f "$PLIST" ] && [ -z "${DECK_BRIDGE_LOCAL:-}" ]; }
+
+bridge_wait() {  # up to 20 s: a first start under launchd took ~8 s
+  for _ in $(seq 80); do api_up && break; sleep 0.25; done
+  api_up && echo "bridge started (log: $RUN/deckd.log)" || { tail -20 "$RUN/deckd.log"; die "bridge failed to start"; }
+}
+
+bridge_install() {
+  local py; py="$(py_bin)"; case "$py" in /*) ;; *) py="$(command -v "$py")" ;; esac
+  mkdir -p "$(dirname "$PLIST")"
+  # sh wrapper: /tmp/agents-deck is gone after a reboot, and launchd won't create it for the log
+  cat > "$PLIST" <<PLIST_END
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$LABEL</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string><string>-c</string>
+    <string>mkdir -p "\$1" &amp;&amp; exec "\$2" "\$3" &gt;&gt; "\$1/deckd.log" 2&gt;&amp;1</string>
+    <string>deckd</string><string>$RUN</string><string>$py</string><string>$ROOT/bridge/deckd.py</string>
+  </array>
+  <key>RunAtLoad</key><true/>
+  <key>KeepAlive</key><true/>
+  <key>ThrottleInterval</key><integer>10</integer>
+</dict>
+</plist>
+PLIST_END
+  cmd_bridge stop >/dev/null
+  launchctl bootstrap "$GUI" "$PLIST"
+  bridge_wait
+  echo "bridge installed: starts at login from $ROOT"
+}
+
+cmd_bridge() {
+  case "${1:-status}" in
+    start)
+      if api_up; then echo "bridge already running"; return; fi
+      if use_launchd; then
+        launchctl print "$GUI/$LABEL" >/dev/null 2>&1 || launchctl bootstrap "$GUI" "$PLIST"
+        launchctl kickstart "$GUI/$LABEL"
+      else
+        nohup "$(py_bin)" "$ROOT/bridge/deckd.py" ${DECK_DEMO:+--demo} >> "$RUN/deckd.log" 2>&1 &
+        echo $! > "$RUN/deckd.pid"
+      fi
+      bridge_wait ;;
+    stop)  # launchd's copy stays stopped until `bridge start` or the next login
+      launchctl bootout "$GUI/$LABEL" 2>/dev/null || true
+      [ -f "$RUN/deckd.pid" ] && kill "$(cat "$RUN/deckd.pid")" 2>/dev/null || true
+      pkill -f "bridge/deckd.py" 2>/dev/null || true
+      rm -f "$RUN/deckd.pid"; echo "bridge stopped" ;;
+    restart) cmd_bridge stop; sleep 0.5; cmd_bridge start ;;
+    install) bridge_install ;;
+    uninstall) cmd_bridge stop >/dev/null; rm -f "$PLIST"; echo "bridge no longer starts at login" ;;
+    log) tail -n "${2:-50}" "$RUN/deckd.log" ;;
+    deps)  # bridge/.venv with pyserial + bleak (Bluetooth); deckd switches to it by itself
+      local v="$ROOT/bridge/.venv"
+      if command -v uv >/dev/null 2>&1; then
+        uv venv -q --python 3.13 "$v" && uv pip install -q --python "$v/bin/python" "pyserial==3.5" "bleak==1.1.1"
+      else
+        python3 -m venv "$v" && "$v/bin/pip" install -q "pyserial==3.5" "bleak==1.1.1"
+      fi
+      echo "bridge deps ready in $v (restart the bridge to use them)" ;;
+    status) api_up && { curl -s "$API/status"; echo; } || echo "bridge not running"
+            [ -f "$PLIST" ] && echo "(starts at login via launchd: $PLIST)" || true ;;
+    *) die "bridge start|stop|restart|status|log|deps|install|uninstall" ;;
+  esac
+}
+
+cmd_build() { cd "$FW" && "$(pio_bin)" run "$@"; }
+
+cmd_flash() {  # upload goes through tools/hw (lock + bridge pause), then wait for the hello
+  api_up || cmd_bridge start
+  local before; before=$(curl -s "$API/status" | "$(py_bin)" -c 'import json,sys;print(json.load(sys.stdin).get("fw"))')
+  "$HW" flash "$@"
+  echo "deck: waiting for the new firmware to say hello..."
+  for _ in $(seq 40); do
+    local fw; fw=$(curl -s "$API/status" | "$(py_bin)" -c 'import json,sys;d=json.load(sys.stdin);print(d.get("fw"))')
+    if [ "$fw" != "None" ] && [ "$fw" != "$before" ]; then
+      echo "deck: running firmware build $fw"; curl -s "$API/logs?n=15"; return 0; fi
+    sleep 0.5
+  done
+  curl -s "$API/logs?n=40"
+  die "flashed, but no hello from new firmware within 20 s (see logs above)"
+}
+
+cmd_logs() { need_api; curl -s "$API/logs?n=${1:-100}"; }
+
+cmd_snap() {
+  need_api
+  local out="${1:-$RUN/snap-$(date +%H%M%S).png}"
+  case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+  with_hw_lock curl -s -m 40 -X POST "$API/snap?out=$out"; echo
+}
+
+cmd_tap() {
+  need_api; [ $# -ge 2 ] || die "usage: deck tap X Y   (0-479, origin top-left)"
+  curl -s -X POST "$API/send" -d "{\"t\":\"tap\",\"x\":$1,\"y\":$2}" >/dev/null; sleep 0.3
+  curl -s "$API/logs?n=5"
+}
+
+cmd_fixture() {
+  need_api
+  case "${1:-}" in
+    off|"") curl -s -X DELETE "$API/fixture"; echo ;;
+    *) f="$1"; [ -f "$f" ] || f="$ROOT/tools/fixtures/$1.json"; [ -f "$f" ] || die "no fixture $1"
+       curl -s -X POST "$API/fixture" --data-binary "@$f"; echo ;;
+  esac
+}
+
+cmd_send() { need_api; curl -s -X POST "$API/send" -d "$1"; echo; }
+
+cmd_preview() {  # render the UI on the Mac (no board): tools/deck preview [fixture ...]
+  [ -d "$FW/.pio/libdeps/deck/lvgl" ] || { echo "deck: fetching libraries (first run)..."; cmd_build >/dev/null; }
+  make -s -C "$FW/sim" -j8 >&2
+  local out="$RUN/preview"; mkdir -p "$out"; rm -f "$out"/*.raw
+  local files=() names=()
+  [ $# -eq 0 ] && set -- $(cd "$ROOT/tools/fixtures" && ls *.json | sed 's/\.json$//')
+  for f in "$@"; do
+    local p="$f"; [ -f "$p" ] || p="$ROOT/tools/fixtures/$f.json"; [ -f "$p" ] || die "no fixture $f"
+    files+=("$p"); names+=("$(basename "$p" .json)")
+  done
+  "$FW/sim/build/sim" "$out/frame" "${files[@]}" >/dev/null
+  "$(py_bin)" "$ROOT/bridge/png565.py" "$out/frame-offline.raw" "$out/offline.png"
+  echo "$out/offline.png"
+  for i in "${!names[@]}"; do
+    "$(py_bin)" "$ROOT/bridge/png565.py" "$out/frame-$((i + 1)).raw" "$out/${names[$i]}.png"
+    echo "$out/${names[$i]}.png"
+  done
+}
+
+cmd_replies() {  # suggested replies on a finished agent's page (a small Haiku call each)
+  case "${1:-}" in
+    on|off) "$(py_bin)" -c '
+import json, os, sys
+p = os.path.expanduser("~/.config/claude-deck/config.json")
+os.makedirs(os.path.dirname(p), exist_ok=True)
+try:
+    c = json.load(open(p))
+except (OSError, ValueError):
+    c = {}
+c["replies"] = sys.argv[1] == "on"
+json.dump(c, open(p, "w"), indent=2)' "$1"
+            echo "suggested replies $1" ;;
+    *) die "usage: deck replies on|off" ;;
+  esac
+}
+
+cmd_gif() {  # animated GIF of one fixture from the simulator: tools/deck gif FIXTURE [out.gif] [frames]
+  [ $# -ge 1 ] || die "usage: deck gif FIXTURE [out.gif] [frames]"
+  [ -d "$FW/.pio/libdeps/deck/lvgl" ] || { echo "deck: fetching libraries (first run)..."; cmd_build >/dev/null; }
+  make -s -C "$FW/sim" -j8 >&2
+  local p="$1"; [ -f "$p" ] || p="$ROOT/tools/fixtures/$1.json"; [ -f "$p" ] || die "no fixture $1"
+  local dir="$RUN/gif"; rm -rf "$dir"; mkdir -p "$dir"
+  local out="${2:-$RUN/$(basename "$p" .json).gif}"; case "$out" in /*) ;; *) out="$PWD/$out" ;; esac
+  SIM_FRAMES="${3:-60}" "$FW/sim/build/sim" "$dir/frame" "$p" >/dev/null
+  "$(py_bin)" "$ROOT/tools/gif565.py" "$out" 66 $(ls "$dir"/frame-anim-*.raw | sort -t- -k3 -n)
+}
+
+cmd_monitor() { "$HW" log "${1:-10}" "${@:2}"; }  # bounded raw serial via tools/hw (boot logs, crashes)
+
+case "${1:-help}" in
+  bridge)  shift; cmd_bridge "$@" ;;
+  build)   shift; cmd_build "$@" ;;
+  flash)   shift; cmd_flash "$@" ;;
+  logs)    shift; cmd_logs "$@" ;;
+  snap)    shift; cmd_snap "$@" ;;
+  tap)     shift; cmd_tap "$@" ;;
+  fixture) shift; cmd_fixture "$@" ;;
+  send)    shift; cmd_send "$@" ;;
+  monitor) shift; cmd_monitor "$@" ;;
+  preview) shift; cmd_preview "$@" ;;
+  hooks)   shift; "$(py_bin)" "$ROOT/bridge/install_hooks.py" "$@" ;;
+  replies) shift; cmd_replies "$@" ;;
+  gif)     shift; cmd_gif "$@" ;;
+  *) cat <<EOF
+usage: tools/deck <command>
+  build              compile firmware (pio run)
+  preview [fixture]  render the UI on the Mac without the board -> PNG paths (all fixtures by default)
+  gif FIXTURE [out.gif] [frames]  animated GIF of a fixture from the simulator (README, posts)
+  flash              tools/hw flash + wait for the new firmware's hello
+  bridge start|stop|restart|status|log
+  bridge install|uninstall  start the bridge at login (launchd), from this checkout
+  logs [n]           last n lines of device output
+  snap [out.png]     screenshot of the device screen -> PNG (open it to look)
+  tap X Y            simulate a touch at X,Y (0-479)
+  fixture NAME|off   pin a fake state from tools/fixtures/NAME.json
+  send JSON          send one raw JSON line to the device
+  monitor [secs] [--reset]  raw serial capture via tools/hw (boot logs, crashes)
+  hooks [--uninstall] install Claude Code hooks in ~/.claude/settings.json
+  replies on|off     suggested replies on finished agents (a small Haiku call per page opened)
+EOF
+esac

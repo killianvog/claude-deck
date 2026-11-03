@@ -1,0 +1,9 @@
+firmware/.pio/
+.pio/
+__pycache__/
+*.pyc
+.DS_Store
+snaps/
+firmware/sim/build/
+bridge/.venv/
+*.FCBak

@@ -1,0 +1,8 @@
+{"s":[
+ {"id":"aa11","n":"agents-deck/feat-snap","st":"need","d":"Claude needs your permission to use Bash"},
+ {"id":"bb22","n":"lamp-firmware/main","st":"work","d":"Edit"},
+ {"id":"cc33","n":"portfolio/redesign","st":"work","d":"WebSearch"},
+ {"id":"dd44","n":"agents-deck/main","st":"idle","d":"ready"},
+ {"id":"ee55","n":"giant-track-notes","st":"done","d":"done - your turn"},
+ {"id":"ff66","n":"a-very-long-worktree-name/with-a-long-branch","st":"done","d":"an extremely long detail line that should be truncated with dots"}
+]}
