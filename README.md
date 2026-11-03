@@ -67,6 +67,10 @@ Sessions that were already running appear at their next step.
 **Bluetooth**: unplug USB and switch the battery on with the power key. The bridge finds the
 deck by itself.
 
+**If flashing fails** with "No serial data received": unplug the USB cable, plug it back in and
+run `tools/deck flash` again. If it still fails, hold **BOOT**, tap **RESET**, let go of BOOT,
+flash, then tap RESET once more.
+
 ## Using it
 
 - **Power key**: tap = sound on/off (remembered). Hold 2 s = off. On USB, holding it puts the
