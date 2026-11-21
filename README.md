@@ -1,16 +1,17 @@
 # Claude Deck
 
 A 4" touchscreen for your desk that shows what your Claude Code agents are doing. Each agent
-gets its own pixel robot. When one needs you, its card turns amber and the deck ticks; tap it to
+gets its own pixel robot. When one needs you, its card turns orange and the deck ticks; tap it to
 allow a command, answer a question or send a quick reply without going back to your Mac.
 
 ![The deck with six agents](docs/deck.gif)
 
-- **Amber, hopping**: needs you (a permission prompt or a question). **Blue, walking**: working,
-  with the tool it's using. **Green**: done, your turn. **Grey, asleep**: idle.
+- **Orange, hopping**: needs you (a permission prompt or a question). Orange means only that.
+  **Blue, walking**: working, with the tool it's using. **White tag**: done, your turn.
+  **Grey, asleep**: idle.
 - **Tap a card** for the agent's page: what it's doing, your last prompt, how long it has been
   thinking, tokens today and this week.
-- **Answer from the deck**: ALLOW / DENY a command, pick an option of Claude's question, or send
+- **Answer from the deck**: ALLOW (blue) / DENY a command, pick an option of Claude's question, or send
   one of three suggested replies when an agent finishes.
 - Runs on USB-C, or on a battery over Bluetooth (about 8 hours). Sleeps after 3 minutes untouched.
 
@@ -90,6 +91,9 @@ Stored in `~/.config/claude-deck/config.json` and read live by the bridge.
 | `tools/deck replies off` | turns suggested replies off (`on` turns them back on) |
 | `"terminal": "iTerm"` (edit the file) | the app **Open on Mac** brings forward (default: Orca if installed, else Terminal) |
 
+The screen theme is a build flag: graphite (dark grey) by default. Add `-DDECK_THEME=0` (paper),
+`1` (night) or `2` (blue) to `build_flags` in `firmware/platformio.ini` and flash again.
+
 ## Privacy and cost
 
 - Everything stays on your Mac. Claude Code hooks post to the bridge on `127.0.0.1`, and the
@@ -127,4 +131,6 @@ tools/deck bridge uninstall
 An unofficial community project, not made or endorsed by Anthropic.
 
 MIT, see [LICENSE](LICENSE). Two Waveshare libraries in `firmware/lib/` keep their own licenses
-(BSD and Apache 2.0).
+(BSD and Apache 2.0). The screen font is [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono),
+converted to bitmaps in `firmware/src/fonts/` under the SIL Open Font License 1.1
+([OFL.txt](firmware/src/fonts/OFL.txt)).
