@@ -46,6 +46,7 @@ int main(int argc, char **argv) {
   lv_disp_drv_register(&dd);
 
   proto_begin();
+  if (const char *th = getenv("DECK_THEME")) ui_set_theme(th);
   ui_create();
   run(200);
   dump(pre + "-offline.raw");

@@ -16,8 +16,10 @@ static const int EYES[]       = {E_STACK, E_PAIR};
 static const int LEG_STYLES[] = {L_STRAIGHT, L_FEET_OUT, L_FEET_IN, L_BENT};
 static const int LEG_COLORS[] = {LC_BOOTS, LC_SOLID};
 static const bool USE_COLLAR = true, USE_BODY = true, USE_ROUNDED = true, USE_QUAD = true;
-static const uint32_t PALETTE[] = {0xF2353D, 0xFF5CC0, 0xFF9F1C, 0xC4A72A, 0x0E6B2B, 0x2E97A6,
-                                   0x129BE8, 0x3340F5, 0x4B56C8, 0xC9612C, 0xB87A40};
+// Entries 2 and 9 were oranges (0xFF9F1C, 0xC9612C): on the deck orange means only "needs you",
+// so they became violet and lime. Same slots, so every robot keeps its shape.
+static const uint32_t PALETTE[] = {0xF2353D, 0xFF5CC0, 0x8F4FD8, 0xC4A72A, 0x0E6B2B, 0x2E97A6,
+                                   0x129BE8, 0x3340F5, 0x4B56C8, 0x86B817, 0xB87A40};
 static const uint32_t WHITE = 0xFFFFFF, BLACK = 0x0B0B0B;
 
 #define COUNT(a) (int)(sizeof(a) / sizeof((a)[0]))

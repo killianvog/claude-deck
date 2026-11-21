@@ -6,6 +6,7 @@
 // once it's done, up to three suggested replies (two taps to send, like interrupt).
 // After 3 min untouched the backlight goes off; a touch or an agent that needs you wakes it.
 #include <Arduino.h>
+#include <string.h>
 #include <ArduinoJson.h>
 #include <lvgl.h>
 #include "ui.h"
@@ -13,25 +14,55 @@
 #include "protocol.h"
 #include "robot.h"
 
-#include "fonts/px_fonts.h"
+#include "fonts/brand_fonts.h"
 
-#define F_BIG   &px_big
-#define F_SMALL &px_small
-#define F_TITLE &px_title
+#define F_BIG   &brand_body
+#define F_SMALL &brand_label
+#define F_TITLE &brand_title
+#define F_NAME  &brand_name
+#define F_BTN   &brand_btn
 
-// ---- palette ----------------------------------------------------------------
-#define C_BG     lv_color_hex(0x0E0F11)
-#define C_CARD   lv_color_hex(0x1A1C20)
-#define C_LIGHT  lv_color_hex(0x2A2D34)   // bevel: top/left edge
-#define C_SHADE  lv_color_hex(0x111215)   // bevel: bottom/right edge
-#define C_SLOT   lv_color_hex(0x16181C)
-#define C_TEXT   lv_color_hex(0xEDEDED)
-#define C_DIM    lv_color_hex(0x8A8F98)
-#define C_NEED   lv_color_hex(0xFFB020)
-#define C_WORK   lv_color_hex(0x4C8DFF)
-#define C_DONE   lv_color_hex(0x3DD68C)
-#define C_IDLE   lv_color_hex(0x5A5F68)
-#define C_OFF    lv_color_hex(0xE5484D)
+// ---- palette: one theme per background ----------------------------------------------
+// Orange means one thing only: an agent needs you. No green or red anywhere.
+// The theme is picked at build time (-DDECK_THEME=n) or by ui_set_theme() before ui_create().
+struct Theme {
+  const char *name;
+  uint32_t bg, card, line, slot, text, dim, faint, press;
+  uint32_t need, need_ink, need_txt;  // pill fill, text on it, orange text on the background
+  uint32_t work, work_ink, done, done_ink, idle, idle_ink;
+};
+static const Theme THEMES[] = {
+  {"paper",    0xEFF4EA, 0xF7FAF3, 0x011528, 0xC6CFC3, 0x011528, 0x4E5A63, 0x9AA39F, 0x011528,
+               0xFF5A1F, 0x011528, 0xD9430D, 0x1F3DFF, 0xEFF4EA, 0x011528, 0xEFF4EA, 0xDCE3D8, 0x4E5A63},
+  {"night",    0x011528, 0x06213D, 0x3A5A80, 0x163352, 0xEFF4EA, 0x8C9AAB, 0x4A6585, 0xEFF4EA,
+               0xFF5A1F, 0x011528, 0xFF7A45, 0x1F3DFF, 0xEFF4EA, 0xEFF4EA, 0x011528, 0x1E3A5C, 0x8C9AAB},
+  {"blue",     0x1F3DFF, 0x1A35E6, 0x9DACFF, 0x4A63FF, 0xEFF4EA, 0xC5CDFF, 0x7F92FF, 0x011528,
+               0xFF5A1F, 0x011528, 0xFFB08F, 0xEFF4EA, 0x1F3DFF, 0x011528, 0xEFF4EA, 0x3B56FF, 0xC5CDFF},
+  {"graphite", 0x0E0F11, 0x1A1C20, 0x3A3E46, 0x1C1E22, 0xEDEDED, 0x8A8F98, 0x5A5F68, 0xEDEDED,
+               0xFF5A1F, 0x011528, 0xFF7A45, 0x1F3DFF, 0xEFF4EA, 0xEFF4EA, 0x011528, 0x2A2D34, 0x8A8F98},
+};
+#ifndef DECK_THEME
+#define DECK_THEME 3  // graphite, picked 2026-11-20
+#endif
+static const Theme *TH = &THEMES[DECK_THEME];
+void ui_set_theme(const char *name) {
+  for (const Theme &t : THEMES) if (!strcmp(t.name, name)) TH = &t;
+}
+#define C_BG       lv_color_hex(TH->bg)
+#define C_CARD     lv_color_hex(TH->card)
+#define C_LINE     lv_color_hex(TH->line)      // frames
+#define C_SLOT     lv_color_hex(TH->slot)      // empty slots, disabled frames
+#define C_TEXT     lv_color_hex(TH->text)
+#define C_DIM      lv_color_hex(TH->dim)
+#define C_FAINT    lv_color_hex(TH->faint)     // disabled text
+#define C_PRESS    lv_color_hex(TH->press)     // tint over a pressed card or button
+#define C_NEED     lv_color_hex(TH->need)      // signal orange
+#define C_NEED_TXT lv_color_hex(TH->need_txt)
+#define C_WORK     lv_color_hex(TH->work)      // electric blue (paper on the blue theme)
+#define C_WORK_INK lv_color_hex(TH->work_ink)
+#define C_DONE     lv_color_hex(TH->done)
+#define C_IDLE     lv_color_hex(TH->idle)
+#define PRESS_OPA  38
 
 // ---- geometry (same numbers as the playground mock) -------------------------------
 static const int MAX_CARDS = 6;
@@ -64,6 +95,7 @@ struct Sprite {
 
 struct Card {
   lv_obj_t *slot, *card, *repo, *branch, *pill, *pill_lbl, *detail;
+  lv_obj_t *slot_clock, *slot_time, *slot_mark;  // what an empty slot shows
   Sprite spr;
   RobotState st;
   bool blink_on;  // "needs you": frame and LED blink together, in hard steps
@@ -111,8 +143,17 @@ static RobotState state_for(const char *st) {
   if (!strcmp(st, "done")) return R_DONE;
   return R_IDLE;
 }
+// pill fill, and the text/LED colour that sits on it
 static lv_color_t color_for(RobotState st) {
   switch (st) { case R_NEED: return C_NEED; case R_WORK: return C_WORK; case R_DONE: return C_DONE; default: return C_IDLE; }
+}
+static lv_color_t ink_for(RobotState st) {
+  switch (st) {
+    case R_NEED: return lv_color_hex(TH->need_ink);
+    case R_WORK: return lv_color_hex(TH->work_ink);
+    case R_DONE: return lv_color_hex(TH->done_ink);
+    default:     return lv_color_hex(TH->idle_ink);
+  }
 }
 static const char *label_for(RobotState st) {
   switch (st) { case R_NEED: return "NEEDS YOU"; case R_WORK: return "WORKING"; case R_DONE: return "DONE"; default: return "IDLE"; }
@@ -147,17 +188,25 @@ static void px_fill(lv_draw_ctx_t *ctx, const lv_area_t &a, int steps, lv_color_
     px_rect(ctx, x + w - (i + 1) * s, y + inset, s, h - 2 * inset, c, opa);
   }
 }
-// one-pixel outline of the 2-step shape: `tl` paints top/left, `br` bottom/right
-static void px_ring(lv_draw_ctx_t *ctx, const lv_area_t &a, lv_color_t tl, lv_color_t br, lv_opa_t opa = LV_OPA_COVER) {
+// outline of the 2-step shape, `t` px thick, drawn inside the area. Opaque only: the
+// corner pieces overlap the edges.
+static void px_ring(lv_draw_ctx_t *ctx, const lv_area_t &a, lv_color_t c, int t = 2) {
   const int s = UI_PX, x = a.x1, y = a.y1, w = lv_area_get_width(&a), h = lv_area_get_height(&a);
-  px_rect(ctx, x + 2 * s, y, w - 4 * s, s, tl, opa);
-  px_rect(ctx, x, y + 2 * s, s, h - 4 * s, tl, opa);
-  px_rect(ctx, x + s, y + s, s, s, tl, opa);
-  px_rect(ctx, x + w - 2 * s, y + s, s, s, tl, opa);
-  px_rect(ctx, x + 2 * s, y + h - s, w - 4 * s, s, br, opa);
-  px_rect(ctx, x + w - s, y + 2 * s, s, h - 4 * s, br, opa);
-  px_rect(ctx, x + w - 2 * s, y + h - 2 * s, s, s, br, opa);
-  px_rect(ctx, x + s, y + h - 2 * s, s, s, br, opa);
+  px_rect(ctx, x + 2 * s, y, w - 4 * s, t, c);          // edges
+  px_rect(ctx, x + 2 * s, y + h - t, w - 4 * s, t, c);
+  px_rect(ctx, x, y + 2 * s, t, h - 4 * s, c);
+  px_rect(ctx, x + w - t, y + 2 * s, t, h - 4 * s, c);
+  // each corner is a stair: (2s,0) -> (2s,s) -> (s,s) -> (s,2s) -> (0,2s), mirrored
+  for (int fx = 0; fx < 2; fx++)
+    for (int fy = 0; fy < 2; fy++) {
+      auto r = [&](int lx, int ly, int lw, int lh) {
+        px_rect(ctx, fx ? x + w - lx - lw : x + lx, fy ? y + h - ly - lh : y + ly, lw, lh, c);
+      };
+      r(2 * s, 0, t, s + t);
+      r(s, s, s + t, t);
+      r(s, s, t, s + t);
+      r(0, 2 * s, s + t, t);
+    }
 }
 
 static void card_draw(lv_event_t *e) {
@@ -166,25 +215,23 @@ static void card_draw(lv_event_t *e) {
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(obj, &a);
-  bool pressed = lv_obj_has_state(obj, LV_STATE_PRESSED);
   px_fill(ctx, a, 2, C_CARD);
-  if (c->st == R_NEED) px_ring(ctx, a, C_NEED, C_NEED, c->blink_on ? LV_OPA_COVER : LV_OPA_40);
-  else if (pressed)    px_ring(ctx, a, C_SHADE, C_LIGHT);  // bevel flips: pushed in
-  else                 px_ring(ctx, a, C_LIGHT, C_SHADE);
+  if (lv_obj_has_state(obj, LV_STATE_PRESSED)) px_fill(ctx, a, 2, C_PRESS, PRESS_OPA);
+  if (c->st == R_NEED) px_ring(ctx, a, C_NEED, c->blink_on ? UI_PX : 2);  // the frame pulses, stays orange
+  else                 px_ring(ctx, a, C_LINE);
 }
 static void slot_draw(lv_event_t *e) {
   lv_area_t a;
   lv_obj_get_coords(lv_event_get_target(e), &a);
-  px_ring(lv_event_get_draw_ctx(e), a, C_SLOT, C_SLOT);
+  px_ring(lv_event_get_draw_ctx(e), a, C_SLOT);
 }
 static void draw_pill(lv_event_t *e, RobotState st, bool blink_on) {
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   lv_area_t a;
   lv_obj_get_coords(lv_event_get_target(e), &a);
-  lv_color_t col = color_for(st);
-  px_fill(ctx, a, 1, col, 46);
+  px_fill(ctx, a, 1, color_for(st));
   bool lit = st != R_NEED || blink_on;
-  px_rect(ctx, a.x1 + 2 * UI_PX, a.y1 + (PILL_H - LED) / 2, LED, LED, col, lit ? LV_OPA_COVER : LV_OPA_30);
+  px_rect(ctx, a.x1 + 2 * UI_PX, a.y1 + (PILL_H - LED) / 2, LED, LED, ink_for(st), lit ? LV_OPA_COVER : LV_OPA_20);
 }
 static void pill_draw(lv_event_t *e) {
   Card *c = (Card *)lv_event_get_user_data(e);
@@ -203,15 +250,18 @@ static void btn_draw(lv_event_t *e) {
   lv_area_t a;
   lv_obj_get_coords(obj, &a);
   bool pressed = lv_obj_has_state(obj, LV_STATE_PRESSED);
+  if (k == B_STOP && can_stop() && armed()) {  // waiting for the second tap: solid, in the text colour
+    px_fill(ctx, a, 2, C_TEXT);
+    return;
+  }
   px_fill(ctx, a, 2, C_CARD);
-  if (k == B_STOP && can_stop()) {
-    if (armed()) px_fill(ctx, a, 2, C_OFF, 70);
-    px_ring(ctx, a, C_OFF, C_OFF, pressed ? LV_OPA_60 : LV_OPA_COVER);
-  } else if (pressed) px_ring(ctx, a, C_SHADE, C_LIGHT);
-  else                px_ring(ctx, a, C_LIGHT, C_SHADE);
+  if (pressed) px_fill(ctx, a, 2, C_PRESS, PRESS_OPA);
+  px_ring(ctx, a, k == B_STOP && !can_stop() ? C_SLOT : C_LINE);
 }
 
-// ALLOW green, DENY red; a question's options use the plain bevel
+// ALLOW is the one filled (blue) button, DENY and a question's options are outlined.
+// A reply waiting for its second tap turns blue too. Label colours follow in label_on_fill().
+static bool ans_filled(int i) { return (page.ask_perm && i == 0) || (page.ask_reply && reply_armed(i)); }
 static void ans_draw(lv_event_t *e) {
   lv_obj_t *obj = lv_event_get_target(e);
   int i = (int)(intptr_t)lv_event_get_user_data(e);
@@ -219,25 +269,23 @@ static void ans_draw(lv_event_t *e) {
   lv_area_t a;
   lv_obj_get_coords(obj, &a);
   bool pressed = lv_obj_has_state(obj, LV_STATE_PRESSED);
+  if (ans_filled(i)) {
+    px_fill(ctx, a, 2, C_WORK);
+    if (pressed) px_fill(ctx, a, 2, C_PRESS, PRESS_OPA);
+    return;
+  }
   px_fill(ctx, a, 2, C_CARD);
-  if (page.ask_perm) {
-    lv_color_t c = i == 0 ? C_DONE : C_OFF;
-    if (pressed) px_fill(ctx, a, 2, c, 70);
-    px_ring(ctx, a, c, c);
-  } else if (page.ask_reply && reply_armed(i)) {
-    px_fill(ctx, a, 2, C_WORK, 70);
-    px_ring(ctx, a, C_WORK, C_WORK, pressed ? LV_OPA_60 : LV_OPA_COVER);
-  } else if (pressed) px_ring(ctx, a, C_SHADE, C_LIGHT);
-  else                px_ring(ctx, a, C_LIGHT, C_SHADE);
+  if (pressed) px_fill(ctx, a, 2, C_PRESS, PRESS_OPA);
+  px_ring(ctx, a, C_LINE);
 }
+static void label_on_fill(lv_obj_t *l, bool filled) { lv_obj_set_style_text_color(l, filled ? C_WORK_INK : C_TEXT, 0); }
 
-// raised frame, like a button that can't be pressed
 static void toast_draw(lv_event_t *e) {
   lv_area_t a;
   lv_obj_get_coords(lv_event_get_target(e), &a);
   lv_draw_ctx_t *ctx = lv_event_get_draw_ctx(e);
   px_fill(ctx, a, 2, C_CARD);
-  px_ring(ctx, a, C_LIGHT, C_SHADE);
+  px_ring(ctx, a, C_LINE);
 }
 
 static lv_obj_t *box(lv_obj_t *parent) {
@@ -258,8 +306,10 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *f, lv_color_t c) {
 static void sprite_create(Sprite &s, lv_obj_t *parent, int x, int y) {
   s.x = x; s.y = y; s.name[0] = 0; s.last_frame = UINT32_MAX;
   s.shadow = box(parent);
-  lv_obj_set_style_bg_color(s.shadow, lv_color_black(), 0);
-  lv_obj_set_style_bg_opa(s.shadow, 115, 0);
+  // light themes: a soft navy shadow; dark ones: black, stronger, so it shows on the dark card
+  bool dark = lv_color_brightness(C_BG) < 128;
+  lv_obj_set_style_bg_color(s.shadow, dark ? lv_color_black() : C_LINE, 0);
+  lv_obj_set_style_bg_opa(s.shadow, dark ? 160 : 46, 0);
   // 18 KB per sprite: too big for internal RAM, so it goes in PSRAM
   s.buf = (lv_color_t *)board_alloc_big(LV_CANVAS_BUF_SIZE_TRUE_COLOR_CHROMA_KEYED(SPR, SPR));
   s.canvas = lv_canvas_create(parent);
@@ -312,6 +362,7 @@ static void page_close();
 static void reply_disarm() {
   if (page.reply_arm < 0) return;
   lv_obj_invalidate(page.ans[page.reply_arm]);
+  label_on_fill(page.ans_lbl[page.reply_arm], false);
   page.reply_arm = -1;
   lv_label_set_text(page.ask_h, "CLAUDE SAID");
   lv_obj_set_style_text_color(page.ask_h, C_DIM, 0);
@@ -337,6 +388,7 @@ static void page_tick(uint32_t now, bool blink) {
   if (page.armed_until && !armed()) {  // second tap never came
     page.armed_until = 0;
     lv_label_set_text(page.stop_lbl, "INTERRUPT");
+    lv_obj_set_style_text_color(page.stop_lbl, C_TEXT, 0);
     lv_obj_invalidate(page.btn[B_STOP]);
   }
   if (lv_disp_get_inactive_time(nullptr) > PAGE_IDLE_MS) page_close();
@@ -387,7 +439,7 @@ static Card *card_by_id(const char *id) {
 static void page_set_status(RobotState st) {
   RobotState was = page.st;
   page.st = st;
-  lv_obj_set_style_text_color(page.pill_lbl, color_for(st), 0);
+  lv_obj_set_style_text_color(page.pill_lbl, ink_for(st), 0);
   lv_label_set_text(page.pill_lbl, label_for(st));
   lv_obj_invalidate(page.pill);
   lv_label_set_text(page.el_k, st == R_WORK ? "THINKING FOR" : "THOUGHT FOR");
@@ -396,7 +448,7 @@ static void page_set_status(RobotState st) {
     page.armed_until = 0;
   }
   lv_label_set_text(page.stop_lbl, page.stopping ? "STOPPING..." : armed() ? "TAP AGAIN" : "INTERRUPT");
-  lv_obj_set_style_text_color(page.stop_lbl, can_stop() ? C_OFF : C_IDLE, 0);
+  lv_obj_set_style_text_color(page.stop_lbl, !can_stop() ? C_FAINT : armed() ? C_BG : C_TEXT, 0);
   if (can_stop()) lv_obj_add_flag(page.btn[B_STOP], LV_OBJ_FLAG_CLICKABLE);
   else            lv_obj_clear_flag(page.btn[B_STOP], LV_OBJ_FLAG_CLICKABLE);
   lv_obj_invalidate(page.btn[B_STOP]);
@@ -458,7 +510,7 @@ static void page_apply_ask(JsonObject a) {
   page.ask_sent = false;
   page.ask_at = lv_tick_get();
   lv_label_set_text(page.ask_h, a["h"] | "");
-  lv_obj_set_style_text_color(page.ask_h, !page.ask_reply || a["warn"] ? C_NEED : C_DIM, 0);
+  lv_obj_set_style_text_color(page.ask_h, !page.ask_reply || a["warn"] ? C_NEED_TXT : C_DIM, 0);
   strlcpy(page.said, a["b"] | "", sizeof(page.said));
   lv_label_set_text(page.ask_b, page.said);
   JsonArray o = a["o"];
@@ -478,8 +530,9 @@ static void page_apply_ask(JsonObject a) {
     if (i >= n) { lv_obj_add_flag(page.ans[i], LV_OBJ_FLAG_HIDDEN); continue; }
     lv_obj_set_size(page.ans[i], bw, bh);
     lv_obj_set_pos(page.ans[i], PG_M + (i % cols) * (bw + 8), top + (i / cols) * (bh + 8));
-    lv_obj_set_size(page.ans_lbl[i], bw - 24, lv_font_get_line_height(F_BIG));
+    lv_obj_set_size(page.ans_lbl[i], bw - 24, lv_font_get_line_height(F_BTN));
     lv_label_set_text(page.ans_lbl[i], o[i] | "");
+    label_on_fill(page.ans_lbl[i], ans_filled(i));
     lv_obj_center(page.ans_lbl[i]);
     lv_obj_clear_flag(page.ans[i], LV_OBJ_FLAG_HIDDEN);
     lv_obj_invalidate(page.ans[i]);
@@ -536,6 +589,7 @@ static void btn_clicked(lv_event_t *e) {
       } else {
         page.armed_until = lv_tick_get() + ARM_MS;
         lv_label_set_text(page.stop_lbl, "TAP AGAIN");
+        lv_obj_set_style_text_color(page.stop_lbl, C_BG, 0);
       }
       lv_obj_invalidate(page.btn[B_STOP]);
       break;
@@ -554,6 +608,7 @@ static void ans_clicked(lv_event_t *e) {
     lv_label_set_text(page.ask_h, "TAP AGAIN TO SEND");
     lv_obj_set_style_text_color(page.ask_h, C_WORK, 0);
     lv_label_set_text(page.ask_b, buf);
+    label_on_fill(page.ans_lbl[i], true);
     lv_obj_invalidate(page.ans[i]);
     return;
   }
@@ -640,7 +695,7 @@ static void page_create(lv_obj_t *scr) {
     lv_obj_add_event_cb(b, card_press_changed, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(b, card_press_changed, LV_EVENT_RELEASED, nullptr);
     lv_obj_add_event_cb(b, card_press_changed, LV_EVENT_PRESS_LOST, nullptr);
-    p.ans_lbl[i] = label(b, F_BIG, C_TEXT);
+    p.ans_lbl[i] = label(b, F_BTN, C_TEXT);
     lv_label_set_long_mode(p.ans_lbl[i], LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_align(p.ans_lbl[i], LV_TEXT_ALIGN_CENTER, 0);
     p.ans[i] = b;
@@ -661,7 +716,7 @@ static void page_create(lv_obj_t *scr) {
     lv_obj_add_event_cb(b, card_press_changed, LV_EVENT_PRESSED, nullptr);
     lv_obj_add_event_cb(b, card_press_changed, LV_EVENT_RELEASED, nullptr);
     lv_obj_add_event_cb(b, card_press_changed, LV_EVENT_PRESS_LOST, nullptr);
-    lv_obj_t *l = label(b, F_BIG, C_TEXT);
+    lv_obj_t *l = label(b, F_BTN, C_TEXT);
     lv_label_set_text(l, bl[k]);
     lv_obj_center(l);
     p.btn[k] = b;
@@ -669,6 +724,35 @@ static void page_create(lv_obj_t *scr) {
   }
   p.st = R_IDLE;
   lv_obj_add_flag(p.root, LV_OBJ_FLAG_HIDDEN);
+}
+
+// The bracket mark: a 6 x 5 pixel grid, `u` px per pixel, top-left at x,y. `inner` px are
+// added between its two halves, so it can frame a word.
+static void bracket_create(lv_obj_t *parent, int x, int y, int u, int inner, lv_color_t c) {
+  static const uint8_t PIX[][4] = {{1, 0, 1, 1}, {4, 0, 1, 1}, {0, 1, 1, 3}, {5, 1, 1, 3}, {1, 4, 1, 1}, {4, 4, 1, 1}};
+  for (auto &p : PIX) {
+    lv_obj_t *b = box(parent);
+    lv_obj_set_style_bg_color(b, c, 0);
+    lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
+    lv_obj_set_pos(b, x + p[0] * u + (p[0] > 2 ? inner : 0), y + p[1] * u);
+    lv_obj_set_size(b, p[2] * u, p[3] * u);
+  }
+}
+
+// The name framed by the bracket, centred at `y`. The name's x-height spans the
+// bracket's middle three rows, its baseline sits on the bottom row.
+static void lockup_create(lv_obj_t *parent, int y) {
+  const int u = 8, gap = 12;
+  const char *name = "claude deck";
+  const lv_font_t *f = F_TITLE;
+  lv_point_t sz;
+  lv_txt_get_size(&sz, name, f, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+  const int inner = 2 * gap + sz.x - 2 * u;  // the bracket's own 2-pixel middle is part of it
+  const int x0 = (DECK_W - (6 * u + inner)) / 2;
+  bracket_create(parent, x0, y, u, inner, C_TEXT);
+  lv_obj_t *l = label(parent, f, C_TEXT);
+  lv_label_set_text(l, name);
+  lv_obj_set_pos(l, x0 + 2 * u + gap, y + 4 * u - (f->line_height - f->base_line));
 }
 
 void ui_create() {
@@ -683,12 +767,23 @@ void ui_create() {
     c.id[0] = 0;
     int x = M + (i % 3) * (CW + GAP), y = M + (i / 3) * (CH + GAP);
 
-    // faint outline where a card would go, so a half-full screen keeps its grid
+    // faint outline where a card would go, so a half-full screen keeps its grid. The first
+    // free slot shows the clock, the others an empty bracket: "[ ]" = room for an agent.
     c.slot = box(scr);
     lv_obj_set_size(c.slot, CW, CH);
     lv_obj_set_pos(c.slot, x, y);
     lv_obj_add_event_cb(c.slot, slot_draw, LV_EVENT_DRAW_MAIN, nullptr);
     lv_obj_add_flag(c.slot, LV_OBJ_FLAG_HIDDEN);
+    c.slot_clock = box(c.slot);
+    lv_obj_set_size(c.slot_clock, CW, CH);
+    c.slot_time = label(c.slot_clock, F_TITLE, C_TEXT);
+    lv_obj_align(c.slot_time, LV_ALIGN_TOP_MID, 0, 78);
+    lv_obj_t *sub = label(c.slot_clock, F_SMALL, C_DIM);
+    lv_label_set_text(sub, "CLAUDE DECK");
+    lv_obj_align(sub, LV_ALIGN_TOP_MID, 0, 128);
+    c.slot_mark = box(c.slot);
+    lv_obj_set_size(c.slot_mark, CW, CH);
+    bracket_create(c.slot_mark, (CW - 6 * 6) / 2, (CH - 5 * 6) / 2, 6, 0, C_SLOT);
 
     // frames are drawn by card_draw/pill_draw, the objects themselves stay transparent
     c.card = box(scr);
@@ -703,15 +798,15 @@ void ui_create() {
 
     sprite_create(c.spr, c.card, SPR_X, SPR_Y);
 
-    c.repo = label(c.card, F_BIG, C_TEXT);
+    c.repo = label(c.card, F_NAME, C_TEXT);
     c.branch = label(c.card, F_SMALL, C_DIM);
     c.detail = label(c.card, F_SMALL, C_DIM);
     lv_obj_t *texts[] = {c.repo, c.branch, c.detail};
-    const int ys[] = {134, 155, 209};
+    const int ys[] = {136, 160, 210};
     for (int k = 0; k < 3; k++) {
       lv_label_set_long_mode(texts[k], LV_LABEL_LONG_DOT);
       // LONG_DOT only truncates with a fixed height; with content height it wraps instead
-      lv_obj_set_size(texts[k], CW - 24, lv_font_get_line_height(lv_obj_get_style_text_font(texts[k], 0)));
+      lv_obj_set_size(texts[k], CW - 20, lv_font_get_line_height(lv_obj_get_style_text_font(texts[k], 0)));
       lv_obj_set_pos(texts[k], 12, ys[k]);
     }
 
@@ -741,13 +836,14 @@ void ui_create() {
   offline_view = box(scr);
   lv_obj_set_size(offline_view, DECK_W, DECK_H);
   lv_obj_set_style_bg_color(offline_view, C_BG, 0);
-  lv_obj_set_style_bg_opa(offline_view, 225, 0);
-  lv_obj_t *o1 = label(offline_view, F_BIG, C_OFF);
+  lv_obj_set_style_bg_opa(offline_view, LV_OPA_COVER, 0);  // also the boot screen
+  lockup_create(offline_view, 160);
+  lv_obj_t *o1 = label(offline_view, F_BIG, C_TEXT);
   lv_label_set_text(o1, "Waiting for Mac...");
-  lv_obj_align(o1, LV_ALIGN_TOP_MID, 0, 212);
+  lv_obj_align(o1, LV_ALIGN_TOP_MID, 0, 250);
   lv_obj_t *o2 = label(offline_view, F_SMALL, C_DIM);
   lv_label_set_text(o2, "run: tools/deck bridge start");
-  lv_obj_align(o2, LV_ALIGN_TOP_MID, 0, 246);
+  lv_obj_align(o2, LV_ALIGN_TOP_MID, 0, 278);
 
   shield = box(scr);
   lv_obj_set_size(shield, DECK_W, DECK_H);
@@ -833,7 +929,7 @@ void ui_apply_state(JsonDocument &doc) {
     lv_label_set_text(c.branch, branch);
     lv_label_set_text(c.detail, o["d"] | "");
 
-    lv_obj_set_style_text_color(c.pill_lbl, color_for(c.st), 0);
+    lv_obj_set_style_text_color(c.pill_lbl, ink_for(c.st), 0);
     lv_label_set_text(c.pill_lbl, label_for(c.st));
     c.blink_on = true;
     lv_obj_invalidate(c.card);
@@ -842,11 +938,17 @@ void ui_apply_state(JsonDocument &doc) {
     lv_obj_clear_flag(c.card, LV_OBJ_FLAG_HIDDEN);
     lv_obj_add_flag(c.slot, LV_OBJ_FLAG_HIDDEN);
   }
+  const char *t = doc["time"];
   for (int i = n; i < MAX_CARDS; i++) {
-    cards[i].id[0] = 0;
-    lv_obj_add_flag(cards[i].card, LV_OBJ_FLAG_HIDDEN);
-    if (n) lv_obj_clear_flag(cards[i].slot, LV_OBJ_FLAG_HIDDEN);
-    else   lv_obj_add_flag(cards[i].slot, LV_OBJ_FLAG_HIDDEN);
+    Card &c = cards[i];
+    c.id[0] = 0;
+    lv_obj_add_flag(c.card, LV_OBJ_FLAG_HIDDEN);
+    if (!n) { lv_obj_add_flag(c.slot, LV_OBJ_FLAG_HIDDEN); continue; }
+    lv_obj_clear_flag(c.slot, LV_OBJ_FLAG_HIDDEN);
+    bool clock = i == n;
+    if (clock && t) { lv_label_set_text(c.slot_time, t); lv_obj_align(c.slot_time, LV_ALIGN_TOP_MID, 0, 78); }
+    if (clock) { lv_obj_clear_flag(c.slot_clock, LV_OBJ_FLAG_HIDDEN); lv_obj_add_flag(c.slot_mark, LV_OBJ_FLAG_HIDDEN); }
+    else       { lv_obj_add_flag(c.slot_clock, LV_OBJ_FLAG_HIDDEN); lv_obj_clear_flag(c.slot_mark, LV_OBJ_FLAG_HIDDEN); }
   }
   if (n == 0) { lv_obj_clear_flag(empty_view, LV_OBJ_FLAG_HIDDEN); empty_spr.last_frame = UINT32_MAX; }
   else        lv_obj_add_flag(empty_view, LV_OBJ_FLAG_HIDDEN);
