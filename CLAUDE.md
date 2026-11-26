@@ -15,6 +15,12 @@ USB only: BLE has no pairing, so anyone in range could otherwise tap ALLOW on a 
 You do the coding, building, flashing and testing yourself. The user should only need to look
 at the screen or touch it when you ask them to.
 
+## Project facts
+
+- Names: working name claude-deck, public name Rook (was Varde), folder `claude-deck`, repo `killianvog/claude-deck`.
+- Roadmap: none yet.
+- Commit/push: only when Killian says so.
+
 ## Working alongside other agents
 The user may run **several agents at once** (for example in Orca, one git worktree per agent),
 all sharing **one physical board** and **one bridge**. So:
