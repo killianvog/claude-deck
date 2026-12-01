@@ -180,6 +180,11 @@ defaults `HW_BRIDGE=http://127.0.0.1:7777`, so it pauses the bridge while it own
   looks upside down compared with the real screen, ask the user before "fixing" it.
 - On native USB, the port can disappear for a second after flashing or a reset. The bridge
   and `tools/hw` reconnect by themselves.
+- **The bridge only holds the deck's port**, so other boards on the Mac can still be flashed. It
+  pings Espressif native-USB ports (VID 0x303A) for up to 5 s, keeps one that answers `hello` and
+  remembers its USB serial number in `~/.config/claude-deck/decks.json`. A board that stays silent
+  is left alone until the bridge restarts or gets a `/resume` (`tools/hw` sends one after
+  flashing, so a freshly flashed deck is found). `DECK_PORT` skips all of this.
 - **Internal RAM is tight.** The RGB panel's bounce buffers need internal DMA RAM, so `ble_begin()`
   runs right after `gfx->begin()`, and LVGL's 128 KB pool lives in PSRAM (`LV_MEM_POOL_ALLOC` in
   `lv_conf.h`). Starting BLE before the display boot-looped with "no mem for bounce buffer";

@@ -26,6 +26,7 @@ it: it re-runs itself with the venv's python when that exists.
 import asyncio
 import base64
 import collections
+import fnmatch
 import glob
 import json
 import os
@@ -46,6 +47,7 @@ if os.path.exists(_VENV_PY) and os.path.realpath(sys.prefix) != os.path.realpath
     os.execv(_VENV_PY, [_VENV_PY, os.path.abspath(__file__), *sys.argv[1:]])
 
 import serial
+from serial.tools import list_ports
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from png565 import write_png  # noqa: E402
@@ -87,7 +89,8 @@ lock = threading.Lock()
 dirty = threading.Event()
 outbox = collections.deque()          # raw lines to send to the device
 logs = collections.deque(maxlen=2000)  # (ts, text) device text output
-link = {"via": None, "port": None, "connected": False, "fw": None, "hello_at": None, "released": False}
+link = {"via": None, "port": None, "connected": False, "fw": None, "hello_at": None, "released": False,
+        "probing": None}
 fixture = {"state": None}
 watched = {"id": None}  # session id (8 chars) the deck's agent page is showing
 ask_seq = [0]  # numbers each prompt, so a deck tap can only answer the prompt it saw
@@ -721,14 +724,96 @@ def pending_lines(st):
     return out
 
 
+# Which USB port is the deck. deckd used to open the first usbmodem it saw, which locked out
+# every other board on the Mac (their uploads failed with "port busy"). Now it only keeps a port
+# that answered our ping with a hello, remembers that chip by its USB serial number (the S3's MAC,
+# unique per board), and leaves any other board alone until a restart or a /resume.
+ESPRESSIF_VID = 0x303A  # the deck uses the S3's native USB; Arduinos, CH340 and CP210x boards are never probed
+PROBE_SECS = 5.0
+DECKS_FILE = os.path.expanduser("~/.config/claude-deck/decks.json")  # {"serials": [...]}
+not_decks = set()  # port keys that didn't answer hello; cleared by /resume (a flash may have made one a deck)
+_ports_cache = {"at": 0.0, "ports": []}
+
+
+def _usb_ports():
+    """[(device, key, vid)] for USB serial ports, cached briefly (the BLE loop asks 20 times a second)."""
+    if time.time() - _ports_cache["at"] > 0.5:
+        out = []
+        for p in list_ports.comports():
+            if any(fnmatch.fnmatch(p.device, g) for g in PORT_GLOBS):
+                out.append((p.device, p.serial_number or p.device, p.vid))
+        _ports_cache.update(at=time.time(), ports=sorted(out))
+    return _ports_cache["ports"]
+
+
+def _known_decks():
+    try:
+        with open(DECKS_FILE) as f:
+            return set(json.load(f).get("serials", []))
+    except (OSError, ValueError, AttributeError):
+        return set()
+
+
+def _remember_deck(key):
+    known = _known_decks() | {key}
+    os.makedirs(os.path.dirname(DECKS_FILE), exist_ok=True)
+    with open(DECKS_FILE, "w") as f:
+        json.dump({"serials": sorted(known)}, f, indent=2)
+
+
 def find_port():
+    """The deck's USB port, only if it's a board we already know answers hello."""
     want = os.environ.get("DECK_PORT")
     if want:
         return want if os.path.exists(want) else None
-    for g in PORT_GLOBS:
-        hits = sorted(glob.glob(g))
-        if hits:
-            return hits[0]
+    known = _known_decks()
+    for dev, key, _ in _usb_ports():
+        if key in known:
+            return dev
+    return None
+
+
+def _probe(dev):
+    """Open the port briefly, ping, and say whether a deck answered. Never holds the port long."""
+    ser = serial.Serial()
+    ser.port, ser.baudrate, ser.timeout = dev, BAUD, 0.1
+    ser.dtr = False  # opening must not reset the board, deck or not
+    ser.rts = False
+    link["probing"] = dev
+    try:
+        ser.open()
+        buf, t0, pinged = b"", time.time(), 0.0
+        while time.time() - t0 < PROBE_SECS and not link["released"]:
+            if time.time() - pinged > 1.0:
+                ser.write(b'{"t":"ping"}\n')
+                pinged = time.time()
+            buf = (buf + ser.read(max(1, min(ser.in_waiting, 4096))))[-8192:]
+            if b'"cmd":"hello"' in buf:
+                return True
+        return False
+    except (serial.SerialException, OSError):
+        return False
+    finally:
+        try:
+            ser.close()
+        except Exception:
+            pass
+        link["probing"] = None
+
+
+def find_new_deck():
+    """Probe Espressif ports we haven't ruled out. Returns the deck's port or None."""
+    known = _known_decks()
+    for dev, key, vid in _usb_ports():
+        if key in known or key in not_decks or vid != ESPRESSIF_VID or link["released"]:
+            continue
+        if _probe(dev):
+            _remember_deck(key)
+            log("found the deck on", dev, f"(USB serial {key}, remembered)")
+            return dev
+        if not link["released"]:
+            not_decks.add(key)
+            log("not a deck, leaving it alone:", dev, f"(USB serial {key})")
     return None
 
 
@@ -738,7 +823,7 @@ def serial_loop():
         if link["released"]:
             time.sleep(0.2)
             continue
-        port = find_port()
+        port = find_port() or find_new_deck()
         if not port:
             if not waiting_logged:
                 log("waiting for the screen on USB...")
@@ -835,6 +920,10 @@ async def ble_main():
                     for i in range(0, len(data), size):
                         await client.write_gatt_char(rx, data[i : i + size], response=False)
 
+                # USB may have come up while this was scanning (the first-run probe takes a few
+                # seconds): don't take over the link from it
+                if find_port() or (link["via"] == "usb" and link["connected"]):
+                    continue
                 link.update(via="ble", port=f"ble:{dev.name or dev.address}", connected=True)
                 log("connected over Bluetooth", dev.name, f"(write size {size})")
                 await send('{"t":"ping"}')
@@ -903,13 +992,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"fixture": "on"})
             if u.path == "/release":
                 link["released"] = True
-                for _ in range(50):
-                    if not link["connected"]:
+                for _ in range(50):  # a probe gives the port back within 0.1 s of this
+                    if not link["connected"] and not link["probing"]:
                         break
                     time.sleep(0.05)
                 return self._json({"released": True, "connected": link["connected"]})
             if u.path == "/resume":
                 link["released"] = False
+                not_decks.clear()  # whoever paused us may have just flashed the deck firmware
                 return self._json({"released": False})
             if u.path == "/snap":
                 return self._snap(parse_qs(u.query))
