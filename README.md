@@ -4,7 +4,7 @@ A 4" touchscreen for your desk that shows what your Claude Code agents are doing
 gets its own pixel robot. When one needs you, its card turns orange and the deck ticks; tap it to
 allow a command, answer a question or send a quick reply without going back to your Mac.
 
-![The deck with six agents](docs/deck.gif)
+![Claude Deck next to a MacBook, six agents on screen](docs/photos/desk.jpg)
 
 - **Orange, hopping**: needs you (a permission prompt or a question). Orange means only that.
   **Blue, walking**: working, with the tool it's using. **White tag**: done, your turn.
@@ -14,6 +14,8 @@ allow a command, answer a question or send a quick reply without going back to y
 - **Answer from the deck**: ALLOW (blue) / DENY a command, pick an option of Claude's question, or send
   one of three suggested replies when an agent finishes.
 - Runs on USB-C, or on a battery over Bluetooth (about 8 hours). Sleeps after 3 minutes untouched.
+
+![The deck with six agents](docs/deck.gif)
 
 | Answer a prompt | Reply to a finished agent |
 |---|---|
@@ -33,6 +35,10 @@ allow a command, answer a question or send a quick reply without going back to y
 > **Check the battery plug's polarity before you plug it in.** These batteries don't all wire it
 > the same way round, and a reversed plug can damage the board. Red must go to **+** on the
 > board's battery header.
+
+| The parts | Battery taped into the case |
+|---|---|
+| ![Board, battery and printed case laid out](docs/photos/parts.jpg) | ![The battery in the case, the board next to it](docs/photos/battery-in-case.jpg) |
 
 **Software**
 
@@ -81,6 +87,8 @@ flash, then tap RESET once more.
 - A reply is only typed when the agent's input box on the Mac is empty. Otherwise the deck says
   why, and you can retry.
 - **Open on Mac** brings the agent's terminal to the front.
+
+![Tapping ALLOW on a permission prompt](docs/photos/answer-in-hand.jpg)
 
 ## Settings
 

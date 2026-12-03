@@ -82,6 +82,10 @@ That profile has supports **off**. For the shell turn on tree supports, **on bui
 4. Plug the battery in, slide the screen in from the front, USB-C to its slot, and screw it
    down from the back.
 
+| Battery in its pocket | Closed, seen from the back |
+|---|---|
+| ![The battery taped into the shell](../docs/photos/battery-in-case-hands.jpg) | ![The closed case from the back](../docs/photos/back.jpg) |
+
 PWRKEY on V4 (Waveshare wiki): on battery, press to power on, double-press to power off.
 
 ## Accuracy
