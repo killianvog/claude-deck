@@ -4,7 +4,7 @@ A 4" touchscreen for your desk that shows what your Claude Code agents are doing
 gets its own pixel robot. When one needs you, its card turns orange and the deck ticks; tap it to
 allow a command, answer a question or send a quick reply without going back to your Mac.
 
-![Claude Deck next to a MacBook, six agents on screen](docs/photos/desk.jpg)
+![The deck on a cutting mat, six agents moving on screen](docs/photos/loop.webp)
 
 - **Orange, hopping**: needs you (a permission prompt or a question). Orange means only that.
   **Blue, walking**: working, with the tool it's using. **White tag**: done, your turn.
@@ -70,6 +70,8 @@ tools/deck hooks            # connects Claude Code (backs up ~/.claude/settings.
 
 Start any Claude Code session: it shows up on the deck as `repo/branch` (or the folder name).
 Sessions that were already running appear at their next step.
+
+![Claude Deck next to a MacBook, six agents on screen](docs/photos/desk.jpg)
 
 **Bluetooth**: unplug USB and switch the battery on with the power key. The bridge finds the
 deck by itself.
